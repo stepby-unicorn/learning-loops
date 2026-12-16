@@ -357,3 +357,8 @@ details[open] > .ll-part-head::before { transform: rotate(90deg); }
 .ll-plan-row { display: grid; gap: 4px; min-width: 0; }
 .ll-plan-label { font-size: 15px; font-weight: 600; word-break: keep-all; overflow-wrap: anywhere; }
 .ll-plan-clear { color: var(--ll-late); border-color: var(--ll-late); }
+
+/* 입력 코드 관문(index.html accessGate) */
+.ll-gate { max-width: 560px; margin-left: auto; margin-right: auto; }
+.ll-gate-msg { min-height: 1.4em; color: var(--f7-color-red, #ff3b30); }
+.ll-gate-line { white-space: pre-wrap; word-break: break-all; user-select: all; -webkit-user-select: all; padding: 12px; border-radius: 8px; background: rgba(127,127,127,.12); font-size: 13px; }

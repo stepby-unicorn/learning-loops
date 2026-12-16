@@ -35,6 +35,95 @@
   </div>
 </div>
 <script>
+  // 입력 코드 관문: 처음 온 기기는 코드를 적고, 화면에 뜬 「요청 줄」을 주인이 ACCESS_ALLOW 에 붙여 넣어야 들어온다.
+  // 줄 = [코드 지문, 기기 지문, 메모] — 지문은 SHA-256 앞 16자라 코드 값 자체는 저장소에 없다. 기기 지문이 코드 + 이 기기 ID 라
+  // 허용된 코드를 다른 기기에서 넣으면 「이미 쓰인 코드」로 거부된다. 줄을 지우면 그 기기는 다음 방문부터 다시 막힌다.
+  // 공개 저장소라 소스·raw 파일(topics/*.json)은 이 관문 없이 보인다 — 사이트 화면으로 지나가다 보는 것만 막는다(README 「공개 범위」).
+  const ACCESS_ALLOW = [
+  ];
+  const GATE_KEY = "ll2-access";   // 이 기기가 적은 코드 { code }
+  const DEVICE_KEY = "ll2-device"; // 이 기기 ID(처음 방문 때 무작위 생성)
+  const GATE_LOCAL_KEY = "ll2-access-local"; // localhost 에서만 읽는 테스트용 허용 줄(JSON 배열) — 공개 사이트에서는 무시
+
+  async function accessGate() {
+    const content = document.getElementById("content");
+    const title = document.getElementById("page-title");
+    if (!window.crypto?.subtle) { content.innerHTML = `<div class="block">이 주소에서는 입력 코드를 확인할 수 없어요(https 필요).</div>`; return false; }
+    let device = localStorage.getItem(DEVICE_KEY);
+    if (!device) {
+      device = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+      localStorage.setItem(DEVICE_KEY, device);
+    }
+    const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+    let allow = ACCESS_ALLOW;
+    if (local) { try { allow = allow.concat(JSON.parse(localStorage.getItem(GATE_LOCAL_KEY)) || []); } catch {} }
+    const fp = async (s) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`ll-gate|v1|${s}`)))]
+      .map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
+    const check = async (code) => {
+      const codeFp = await fp(code), bindFp = await fp(`${code}|${device}`);
+      if (allow.some((r) => r[0] === codeFp && r[1] === bindFp)) return { state: "ok" };
+      if (allow.some((r) => r[0] === codeFp)) return { state: "taken" };
+      return { state: "pending", line: `["${codeFp}", "${bindFp}", "메모"],` };
+    };
+    const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(GATE_KEY))?.code || null; } catch {}
+    let notice = "";
+    if (saved) {
+      const r = await check(saved);
+      if (r.state === "ok") return true;
+      if (r.state === "pending") return showPending(r.line);
+      localStorage.removeItem(GATE_KEY);
+      notice = "이 코드는 이미 다른 기기에서 쓰고 있어요. 다른 코드를 넣으세요.";
+    }
+    showInput(notice);
+    return false;
+
+    function showInput(msg) {
+      title.textContent = "입력 코드";
+      content.innerHTML = `<div class="block ll-gate">
+        <p>이 사이트는 허용된 사람만 볼 수 있어요. 쓸 입력 코드를 정해 넣으세요.</p>
+        <form id="gate-form">
+          <div class="list list-strong inset"><ul><li class="item-content item-input"><div class="item-inner"><div class="item-input-wrap">
+            <input id="gate-code" type="text" placeholder="입력 코드(4자 이상)" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="입력 코드">
+          </div></div></li></ul></div>
+          <p id="gate-msg" class="ll-gate-msg" role="alert">${esc(msg)}</p>
+          <button type="submit" class="button button-fill button-large">확인</button>
+        </form></div>`;
+      document.getElementById("gate-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const code = document.getElementById("gate-code").value.trim();
+        const out = document.getElementById("gate-msg");
+        if (code.length < 4) { out.textContent = "4자 이상 넣으세요."; return; }
+        const r = await check(code);
+        if (r.state === "taken") { out.textContent = "이미 다른 기기에서 쓰고 있는 코드예요. 다른 코드를 넣으세요."; return; }
+        localStorage.setItem(GATE_KEY, JSON.stringify({ code }));
+        location.reload();
+      });
+    }
+
+    function showPending(line) {
+      title.textContent = "승인 대기";
+      content.innerHTML = `<div class="block ll-gate">
+        <p>코드를 받았어요. 아래 요청 줄을 사이트 주인에게 보내 주세요. 주인이 허용하면 이 기기에서 열립니다.</p>
+        <pre id="gate-line" class="ll-gate-line">${esc(line)}</pre>
+        <p class="grid grid-cols-2 grid-gap">
+          <button type="button" class="button button-tonal" id="gate-copy">요청 줄 복사</button>
+          <button type="button" class="button button-fill" id="gate-retry">다시 확인</button>
+        </p>
+        <p><button type="button" class="button" id="gate-reset">다른 코드 넣기</button></p>
+        <p id="gate-msg" class="ll-gate-msg" role="status"></p></div>`;
+      document.getElementById("gate-copy").onclick = async () => {
+        try { await navigator.clipboard.writeText(line); document.getElementById("gate-msg").textContent = "복사했어요."; }
+        catch { document.getElementById("gate-msg").textContent = "복사가 안 돼요 — 줄을 길게 눌러 복사하세요."; }
+      };
+      document.getElementById("gate-retry").onclick = () => location.reload();
+      document.getElementById("gate-reset").onclick = () => { localStorage.removeItem(GATE_KEY); location.reload(); };
+      return false;
+    }
+  }
+
   // 코드 파일은 version.json 의 v 를 주소 뒤에 붙여 불러온다 — Pages 가 10분 캐시를 허용해 같은 주소면 push 직후에도 옛 app.js 가 쓰인다.
   // version.json 을 못 읽으면 지금 시각을 붙여 캐시를 건너뛴다. v 는 tools/stamp_asset_version.mjs 가 고친다
   (async () => {
@@ -45,6 +134,7 @@
     css.rel = "stylesheet";
     css.href = `assets/style.css${q}`;
     document.head.appendChild(css);
+    if (!(await accessGate())) return;
     for (const f of ["engine", "plan", "sync", "app"]) {
       const s = document.createElement("script");
       s.src = `assets/${f}.js${q}`;
