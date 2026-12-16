@@ -35,6 +35,15 @@
       "chapters": 11,
       "items": 132,
       "cards": 110
+    },
+    {
+      "id": "litellm",
+      "key": "LIT",
+      "title": "LiteLLM 학습",
+      "summary": "LiteLLM(Python SDK·Proxy 게이트웨이)이 무엇이고 왜·언제 쓰는지, 요청 수명주기·라우팅·키·예산·로깅·가드레일·배포까지 공식 문서 기준으로 깊이 이해한다",
+      "chapters": 8,
+      "items": 56,
+      "cards": 69
     }
   ]
 }
