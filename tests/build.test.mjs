@@ -1,6 +1,6 @@
 // 변환기 규칙 시험: node tests/build.test.mjs
 import assert from "node:assert/strict";
-import { parseToc, parseQuestions, buildChapter, findDenied, findSecrets, dropVaultCodes, applyReplace, parseSchedule, exampleIpEnabled, parseArgs, htmlHash, stampUpdated } from "../tools/build_topic_from_obsidian_notes.mjs";
+import { parseToc, parseQuestions, buildChapter, findDenied, findSecrets, dropVaultCodes, applyReplace, parseSchedule, exampleIpEnabled, parseArgs, htmlHash, stampUpdated, applyPublicMarks } from "../tools/build_topic_from_obsidian_notes.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -193,6 +193,59 @@ t("updated — 변환기를 같은 출력 폴더로 다시 돌리면 첫 빌드 
     r = read();
     assert.deepEqual(r.body.map((u, i) => [i, u]).filter(([, u]) => u), [[1, "2026-11-19T09:31"]]);
     assert.deepEqual(r.index, r.body);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+t("공개 제외 표시: 블록·줄·줄 안 제외와 대체 문장(한 줄·여러 줄·인용 접두)", () => {
+  const src = [
+    "앞", "%%pages:exclude%%", "회사 줄 1", "회사 줄 2", "%%/pages%%", "뒤",
+    "회사 한 줄 %%pages:exclude-line%%",
+    "| a | 회사 행 %%pages:exclude-line%% |", "| b | 일반 행 |",
+    "캐시는 %%pages:exclude%%10초%%/pages%%%%pages:public 수 초%% 로 줄인다",
+    "> %%pages:exclude%%", "> 회사 인용", "> %%/pages:exclude%%",
+    "> %%pages:public", "> 일반 인용 1", "> 일반 인용 2", "> %%",
+    "끝",
+  ].join("\n");
+  assert.equal(applyPublicMarks(src), ["앞", "뒤", "| b | 일반 행 |", "캐시는 수 초 로 줄인다", "> 일반 인용 1", "> 일반 인용 2", "끝"].join("\n"));
+});
+
+t("공개 제외 표시가 없는 노트는 그대로, 짝이 안 맞으면 오류", () => {
+  const plain = "# X\n\n## 원리\n본문 100%% 아님이 아니라 그냥 글\n%% 일반 옵시디언 주석 %%\n";
+  assert.equal(applyPublicMarks(plain), plain);
+  assert.throws(() => applyPublicMarks("a\n%%pages:exclude%%\nb\n"), /짝이 안 맞/);
+  assert.throws(() => applyPublicMarks("a %%pages:public 대체\n"), /짝이 안 맞/);
+});
+
+t("문항 제외: 앞머리 pages_exclude_cards 의 문항 ID 만 뺀다", () => {
+  const md = "# X\n## 이해 확인 질문\n> [!question]- AUT01-Q01 a?\n> 답1\n\n> [!question]- AUT01-Q02 b?\n> 답2\n";
+  assert.deepEqual(buildChapter(md, "AUT01", [], {}, ["AUT01-Q02"]).cards.map((c) => c.id), ["AUT01-Q01"]);
+  assert.equal(buildChapter(md, "AUT01", []).cards.length, 2);
+});
+
+t("링크 없는 목차 줄(- LIT01 제목)도 장으로 읽는다", () => {
+  const toc = parseToc("## 목차\n### 1부\n- LIT01 첫 장\n- [[LIT02 둘째]]\n### 2부\n- LIT03\n- LITx 아님\n## 끝\n", "LIT");
+  assert.deepEqual(toc.map((c) => [c.id, c.part]), [["LIT01", "1부"], ["LIT02", "1부"], ["LIT03", "2부"]]);
+});
+
+t("공개 제외 표시 끝에서 끝까지: 입구 2부 목차 블록·절 제외·문항 제외·요약·대체 문장·표시 없는 장", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ll-marks-"));
+  try {
+    const dir = path.join(tmp, "p"); fs.mkdirSync(path.join(dir, "n"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "입구.md"), "---\nlearning_key: ZZZ\nlearning_slug: zz\nlearning_summary: 회사 요약\npages_summary: 공개 요약\npages_exclude: [우리 회사에서는]\npages_exclude_cards: [ZZZ01-Q02]\n---\n# 입구\n\n## 목차\n### 1부\n- ZZZ01 하나\n- ZZZ02 둘\n%%pages:exclude%%\n### 2부\n- ZZZ03 셋\n%%/pages:exclude%%\n");
+    fs.writeFileSync(path.join(dir, "n", "ZZZ01 하나.md"), "# ZZZ01 하나\n## 원리\n본문 %%pages:exclude%%사내%%/pages:exclude%%%%pages:public 일반%% 문장\n회사 줄 %%pages:exclude-line%%\n## 우리 회사에서는\n회사 절\n## 이해 확인 질문\n> [!question]- ZZZ01-Q01 q1?\n> 답1\n\n> [!question]- ZZZ01-Q02 q2?\n> 답2\n");
+    fs.writeFileSync(path.join(dir, "n", "ZZZ02 둘.md"), "# ZZZ02 둘\n## 원리\n표시 없는 본문\n## 이해 확인 질문\n> [!question]- ZZZ02-Q01 q?\n> a\n");
+    fs.writeFileSync(path.join(dir, "n", "ZZZ03 셋.md"), "# ZZZ03 셋\n## 원리\n회사 장\n");
+    const out = path.join(tmp, "out");
+    const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "tools", "build_topic_from_obsidian_notes.mjs");
+    execFileSync("node", [script, path.join(dir, "입구.md"), "--out", out], { encoding: "utf8" });
+    const idx = JSON.parse(fs.readFileSync(path.join(out, "zz", "index.json"), "utf8"));
+    assert.equal(idx.summary, "공개 요약");
+    assert.deepEqual(idx.chapters.map((c) => c.id), ["ZZZ01", "ZZZ02"]);
+    assert.deepEqual(idx.chapters[0].items.map((i) => i.id), ["ZZZ01#원리"]);
+    assert.deepEqual(idx.chapters[0].cards.map((c) => c.id), ["ZZZ01-Q01"]);
+    const body = fs.readFileSync(path.join(out, "zz", "ZZZ01.json"), "utf8");
+    assert.match(body, /본문 일반 문장/);
+    assert.doesNotMatch(body, /사내|회사 줄|%%/);
+    assert.match(fs.readFileSync(path.join(out, "zz", "ZZZ02.json"), "utf8"), /표시 없는 본문/);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 console.log(`${n}/${n} 통과`);

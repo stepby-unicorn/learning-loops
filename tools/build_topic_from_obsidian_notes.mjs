@@ -4,7 +4,7 @@
 //
 // 쓰는 법:
 //   node tools/build_topic_from_obsidian_notes.mjs <입구 노트.md> [--slug account-auth] [--key AUT]
-//        [--title 제목] [--summary 한 줄] [--exclude "절 이름,절 이름"] [--rename "옛 절=보일 제목,…"]
+//        [--title 제목] [--summary 한 줄] [--exclude "절 이름,절 이름"] [--exclude-cards "LIT01-Q07,…"] [--rename "옛 절=보일 제목,…"]
 //        [--replace "옛 말=보일 말,…"] [--deny-file 금지어.txt] [--allow-example-ip 1] [--out topics] [--date YYYY-MM-DDTHH:MM] [--dry-run]
 //
 // 읽는 규칙(학습 노트 스킬 「항목 단위」):
@@ -12,7 +12,13 @@
 //     pages_rename(`옛 절=보일 제목` 목록 — 항목 ID 는 옛 절 이름 그대로, 화면 제목만 바꿈),
 //     pages_replace(`옛 말=보일 말` 목록 — 입구·장 노트 원문 전체(제목·항목 ID·본문·문항)에서 바꾸고,
 //     옛 말은 금지어에 더해 남으면 쓰지 않음. 항목 ID 가 바뀌면 그 항목 진행은 처음부터)
-//   - 입구 `## 목차` 의 `[[<KEY>## …]]` 로 시작하는 목록 줄 순서 = 장 순서, 그 위 `### ` 머리 = 부(part)
+//   - 공개 제외 표시(Obsidian 에서 `%%…%%` 주석이라 읽기 보기에 안 보임 — 원본 노트를 지저분하게 하지 않고 사이트용 결과만 바꾼다. 입구·장 노트 모두):
+//       `%%pages:exclude%%` … `%%/pages%%`(옛 꼴 `%%/pages:exclude%%` 도 됨)  사이이(여러 줄이면 표시 줄 포함 통째로)를 뺀다
+//       `줄 끝 %%pages:exclude-line%%`               그 줄 한 줄을 뺀다(표 행은 마지막 `|` 앞에)
+//       `%%pages:public 대체 문장%%`                  사이트에서만 그 문장으로 보인다(한 줄). 여러 줄은 `%%pages:public` 줄 + 내용 줄 + `%%` 줄
+//     짝이 안 맞거나 `%%pages:` 가 남으면 exit 1. 표시 없는 노트는 그대로. 표시는 pages_replace 보다 먼저 적용한다
+//   - 앞머리 pages_exclude_cards(문항 ID 목록 `[LIT01-Q07, …]`, --exclude-cards)의 문항은 장 테스트에서 뺀다. pages_summary 는 사이트 요약(없으면 learning_summary)
+//   - 입구 `## 목차` 의 `[[<KEY>## …]]`(링크 없이 `- <KEY>## 제목` 도 됨)으로 시작하는 목록 줄 순서 = 장 순서, 그 위 `### ` 머리 = 부(part)
 //   - 장 노트 `## ` 절 = 읽음 항목(ID `<장>#<절 제목>`). `검수`·`출처`·`이해 확인 질문` 과 제외 절은 항목이 아니다
 //   - 문항 = `## 이해 확인 질문` 안 `> [!question]- <장>-Q03 질문` callout, 답 = 정답 → `이유:` → `단서:`.
 //     옛 꼴 `> [!question]- 1. 질문` 은 순서대로 <장>-Q01 로 읽는다
@@ -84,11 +90,12 @@ export function parseToc(body, key) {
   const out = [];
   let part = "";
   const re = new RegExp(`^\\s*[-*]\\s+\\[\\[(${key}\\d{2})([^\\]|#]*)(?:\\|[^\\]]*)?\\]\\]`);
+  const plainRe = new RegExp(`^\\s*[-*]\\s+(${key}\\d{2})(\\s[^\\n]*)?$`); // 링크 없는 목록 줄
   for (const line of sec.lines) {
     const h = line.match(/^###\s+(.+?)\s*$/);
     if (h) { part = h[1]; continue; }
-    const m = line.match(re);
-    if (m && !out.some((c) => c.id === m[1])) out.push({ id: m[1], file: (m[1] + m[2]).trim(), part });
+    const m = line.match(re) || line.match(plainRe);
+    if (m && !out.some((c) => c.id === m[1])) out.push({ id: m[1], file: (m[1] + (m[2] || "")).trim(), part });
   }
   return out;
 }
@@ -206,7 +213,25 @@ export function dropVaultCodes(text) {
     .replace(new RegExp(VAULT_CODE, "g"), (c) => keep(c, /-D\d/.test(c) ? "내부 결정" : "내부 기록"));
 }
 
-export function buildChapter(md, chapterId, exclude, rename = {}) {
+// 공개 제외 표시 — 옵시디언 `%%…%%` 주석(읽기 보기에 안 보임). 사이트 변환 때만 읽는다. 상세는 파일 머리 주석
+export function applyPublicMarks(text, label = "노트") {
+  const P = String.raw`[ \t>]*`; // 인용(callout)·들여쓰기 접두
+  let out = text
+    // 줄 단위 제외 블록: 표시 줄 둘과 그 사이 줄을 통째로
+    .replace(new RegExp(String.raw`^${P}%%pages:exclude%%[ \t]*\n[\s\S]*?^${P}%%/pages(?::exclude)?%%[ \t]*(?:\n|$)`, "gm"), "")
+    // 줄 끝 표시: 그 줄 통째로(표 행은 마지막 `|` 앞에 둬도 됨 — 옵시디언 표가 열을 더 만들지 않게)
+    .replace(/^[^\n]*%%pages:exclude-line%%[ \t]*\|?[ \t]*(?:\n|$)/gm, "")
+    // 여러 줄 대체 문장: 표시 줄 사이 내용 줄을 그대로 둔다
+    .replace(new RegExp(String.raw`^${P}%%pages:public[ \t]*\n([\s\S]*?)\n${P}%%[ \t]*$`, "gm"), "$1")
+    // 줄 안 제외·대체
+    .replace(/%%pages:exclude%%[\s\S]*?%%\/pages(?::exclude)?%%/g, "")
+    .replace(/%%pages:public ([^\n]*?)%%/g, "$1");
+  const left = out.match(/%%(?:\/pages|pages:)[^\n]*/);
+  if (left) throw new Error(`${label}: 공개 제외 표시 짝이 안 맞습니다 — ${left[0].slice(0, 60)}`);
+  return out;
+}
+
+export function buildChapter(md, chapterId, exclude, rename = {}, excludeCards = []) {
   const { body } = splitFrontmatter(md);
   const sections = splitSections(body);
   const head = sections[0].lines.join("\n");
@@ -215,7 +240,7 @@ export function buildChapter(md, chapterId, exclude, rename = {}) {
   const items = [];
   let cards = [];
   for (const s of sections.slice(1)) {
-    if (s.title === QUESTION_SECTION) { cards = parseQuestions(s.lines.map(dropVaultCodes), chapterId); continue; }
+    if (s.title === QUESTION_SECTION) { cards = parseQuestions(s.lines.map(dropVaultCodes), chapterId).filter((c) => !excludeCards.includes(c.id)); continue; }
     if (NOT_ITEM.includes(s.title) || exclude.includes(s.title)) continue;
     const text = dropVaultCodes(s.lines.join("\n")).trim();
     if (!text) continue;
@@ -312,11 +337,12 @@ function main() {
   const { fm, body: rawBody } = splitFrontmatter(fs.readFileSync(entry, "utf8"));
   const asList = (v) => (Array.isArray(v) ? v : v ? [v] : []);
   const replace = parseRename([...asList(fm.pages_replace), ...(args.replace ? args.replace.split(",") : [])]);
-  const body = applyReplace(rawBody, replace);
+  const body = applyReplace(applyPublicMarks(rawBody, path.basename(entry)), replace);
   const key = args.key || fm.learning_key;
   const slug = args.slug || fm.learning_slug;
   if (!key || !slug) { console.error("learning_key·learning_slug(또는 --key·--slug)가 필요합니다"); process.exit(2); }
   const exclude = [...(Array.isArray(fm.pages_exclude) ? fm.pages_exclude : fm.pages_exclude ? [fm.pages_exclude] : []), ...(args.exclude ? args.exclude.split(",").map((s) => s.trim()) : [])];
+  const excludeCards = [...asList(fm.pages_exclude_cards), ...(args["exclude-cards"] ? args["exclude-cards"].split(",").map((x) => x.trim()) : [])];
   const rename = parseRename([...asList(fm.pages_rename), ...(args.rename ? args.rename.split(",") : [])]);
   const toc = parseToc(body, key);
   if (!toc.length) { console.error(`목차에 [[${key}## …]] 줄이 없습니다`); process.exit(2); }
@@ -333,7 +359,7 @@ function main() {
   });
 
   const title = args.title || (body.match(/^# (.+)$/m)?.[1] || slug).trim();
-  const summary = args.summary || fm.learning_summary || "";
+  const summary = args.summary || fm.pages_summary || fm.learning_summary || "";
   const index = { id: slug, key, title, summary, chapters: [] };
   const schedule = parseSchedule(body, key, chapterIds);
   if (schedule.length) index.schedule = schedule;
@@ -345,7 +371,7 @@ function main() {
   for (const c of toc) {
     const file = files.find((f) => path.basename(f).startsWith(c.id + " ") || path.basename(f) === `${c.id}.md`);
     if (!file) { missing.push(c.id); continue; }
-    const ch = buildChapter(applyReplace(fs.readFileSync(file, "utf8"), replace), c.id, exclude, rename);
+    const ch = buildChapter(applyReplace(applyPublicMarks(fs.readFileSync(file, "utf8"), path.basename(file)), replace), c.id, exclude, rename, excludeCards);
     stampUpdated(ch.items, readPrevChapter(path.join(outDir, `${ch.id}.json`)), buildDate);
     index.chapters.push({ id: ch.id, title: ch.title, part: c.part, summary: ch.summary, items: ch.items.map(({ id, title, updated }) => (updated ? { id, title, updated } : { id, title })), cards: ch.cards });
     bodies.push({ id: ch.id, title: ch.title, items: ch.items });
@@ -367,7 +393,7 @@ function main() {
     noCards: index.chapters.filter((c) => !c.cards.length).map((c) => c.id),
     schedule: schedule.length,
     updated: bodies.reduce((n, b) => n + b.items.filter((it) => it.updated === buildDate).length, 0),
-    excluded: exclude, renamed: rename, replaced: replace, denied: hits.length,
+    excluded: exclude, excludedCards: excludeCards, renamed: rename, replaced: replace, denied: hits.length,
   };
   if (hits.length) {
     console.error(`금지어 ${hits.length}건 — 쓰지 않음:\n${hits.slice(0, 30).join("\n")}`);
