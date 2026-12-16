@@ -2,15 +2,16 @@
 // 아래 탭 4개(오늘 · 주제 · 복습 · 설정)를 모든 화면에 고정하고, 테스트 회차 중에만 숨긴다.
 //   #/ · #/today                오늘 — 오늘 할 일(일정 장·재점검) · 이번 주 학습량 · 주제별 진행 · 다가오는 7일 재점검
 //   #/topics                    주제 — 주제 카드 목록
-//   #/t/<주제>                  목차(부별 접기·장 상태·일정 날짜)
+//   #/t/<주제>                  목차(부별 접기·장 상태·일정 날짜 · 「일정 만들기/고치기」 버튼)
+//   #/t/<주제>/plan             일정 편집 — 자동 채우기 · 장별 날짜 · 저장·전체 지우기(일정은 진행 상태 plan 에 저장)
 //   #/t/<주제>/c/<장>           장 — 항목 읽음 체크 + 그 장 테스트
 //   #/t/<주제>/i/<항목 id>      항목 읽기(항목 id = <장>#<절 이름>) — 위 「n / m」 줄 = 장 안 항목 목록 시트, 맨 아래 「모르는 것」 질문, 아래 이전·읽음·다음 바
 //   #/t/<주제>/done/<장>        장 완료 — 장 테스트 · 다음 장 읽기
 //   #/review                    복습 「전체」 — 주제 칩(대기 수)·숫자 3줄·재점검 시작(모든 주제 한 회차)·오늘 재점검 내역
 //   #/t/<주제>/review           복습 — 칩에서 고른 주제만(항목을 모두 읽은 장의 문항)
 //   #/settings · #/t/<주제>/log 설정 — 동기화 · 결과 보내기 · 요약 복사 · 백업(log 는 그 주제를 고른 설정)
-// 일정·학습량 계산은 assets/plan.js. 「업데이트 있음」·「질문 답 있음」 판정은 engine.js itemNotice(항목 updated 와 읽음·질문 시각)
-// 데이터: topics/topics.json(주제 목록) · topics/<주제>/index.json(구조·문항·일정 schedule) · topics/<주제>/<장>.json(장 본문, 열 때 불러옴)
+// 일정(state.plan)·학습량 계산은 assets/plan.js. 「업데이트 있음」·「질문 답 있음」 판정은 engine.js itemNotice(항목 updated 와 읽음·질문 시각)
+// 데이터: topics/topics.json(주제 목록) · topics/<주제>/index.json(구조·문항) · topics/<주제>/<장>.json(장 본문, 열 때 불러옴)
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const enc = encodeURIComponent;
@@ -437,6 +438,7 @@ async function viewToc(root, id) {
       ${topic.summary ? `<p class="ll-muted">${esc(topic.summary)}</p>` : ""}
       ${stageBar(topic, state, p)}
       ${n ? `<a class="button button-fill button-large ll-actions" href="#/t/${enc(id)}/i/${enc(n.item.id)}">${esc(nextCh.id)} 이어 읽기</a>` : `<p class="ll-state">모든 항목을 읽었어요.</p>`}
+      <a class="button button-tonal ll-plan-btn" href="#/t/${enc(id)}/plan">${state.plan && state.plan.days.length ? "일정 고치기" : "일정 만들기"}</a>
     </div>
     <div class="ll-toc-parts">${html}</div>
     <div class="block ll-legend"><p class="ll-muted">${Object.entries(STAGE_ICON).map(([k, v]) => `<span class="ll-stage-${k}">${v}</span> ${STAGE_LABEL[k]}`).join(" · ")}${plan ? ` · 날짜 = 일정 · <span class="ll-late">밀림</span> = 일정 지남` : ""}</p></div>
@@ -447,6 +449,88 @@ async function viewToc(root, id) {
     if (part) part.open = true;
     row.scrollIntoView({ behavior: "smooth", block: "center" });
     row.querySelector("a").focus({ preventScroll: true });
+  };
+}
+
+// ---------- 일정 편집: 자동 채우기 · 장별 날짜 · 저장 — 일정은 진행 상태 state.plan 에 저장한다(주제마다, 기기 사이 동기화) ----------
+// 초안(draft = { 장 ID: 날짜 })은 이 화면 메모리에만 두고 「저장」 을 눌러야 localStorage 에 쓴다
+const WEEKDAY_CHIPS = [["월", 1], ["화", 2], ["수", 3], ["목", 4], ["금", 5], ["토", 6], ["일", 0]];
+const PLAN_PER_DAY = { min: 1, max: 10, def: 2 };
+async function viewPlan(root, id) {
+  const topic = await getTopic(id);
+  const state = loadState(id);
+  setFrame({ title: `일정 · ${topic.title}`, tab: "topics", topic, crumb: "일정", back: `#/t/${enc(id)}` });
+  const saved = !!(state.plan && state.plan.days.length);
+  const draft = daysToDraft(saved ? state.plan.days : []);
+  const weekdays = new Set([1, 2, 3, 4, 5]);
+  let perDay = PLAN_PER_DAY.def;
+  const rows = topic.chapters.map((ch, i) => `<li class="ll-plan-row"><label class="ll-plan-label" for="plan-d${i}">${esc(chapterLabel(ch))}</label>
+      <input type="date" id="plan-d${i}" class="ll-plan-date" data-ch="${esc(ch.id)}" value="${esc(draft[ch.id] || "")}" aria-label="${esc(chapterLabel(ch))} 날짜"></li>`).join("");
+  root.innerHTML = `<div class="block-title block-title-medium">자동 채우기</div>
+    <div class="block ll-plan-card">
+      <label class="ll-plan-field" for="plan-start">시작일</label>
+      <input type="date" id="plan-start" class="ll-plan-date" value="${dayKey(Date.now())}">
+      <div class="ll-plan-field" id="plan-per-label">하루 장 수</div>
+      <div class="ll-plan-step" role="group" aria-labelledby="plan-per-label">
+        <button type="button" class="button button-tonal" id="plan-minus" aria-label="하루 장 수 줄이기">−</button>
+        <span class="ll-plan-per" id="plan-per" aria-live="polite">${perDay}</span>
+        <button type="button" class="button button-tonal" id="plan-plus" aria-label="하루 장 수 늘리기">+</button>
+      </div>
+      <div class="ll-plan-field" id="plan-days-label">요일</div>
+      <div class="ll-plan-days" role="group" aria-labelledby="plan-days-label">${WEEKDAY_CHIPS.map(([name, n]) => `<button type="button" class="ll-chip ll-day-chip${weekdays.has(n) ? " ll-chip-on" : ""}" data-wd="${n}" aria-pressed="${weekdays.has(n)}" aria-label="${name}요일">${name}</button>`).join("")}</div>
+      <label class="ll-plan-check"><input type="checkbox" id="plan-open" checked> 끝나지 않은 장만</label>
+      <button type="button" class="button button-tonal button-large" id="plan-fill">일정 만들기</button>
+      <p class="ll-late ll-plan-err hidden" id="plan-err" role="alert"></p>
+    </div>
+    <div class="block-title block-title-medium">장별 날짜</div>
+    <div class="block"><p class="ll-muted">날짜를 비우면 그 장은 일정에서 빠져요. 「저장」 을 눌러야 반영돼요.</p></div>
+    <ul class="ll-plan-list">${rows}</ul>
+    <div class="block grid grid-gap">
+      <button type="button" class="button button-fill button-large" id="plan-save">저장</button>
+      ${saved ? `<button type="button" class="button button-outline button-large ll-plan-clear" id="plan-clear">일정 전체 지우기</button>` : ""}
+    </div>`;
+  const err = $("#plan-err");
+  const showErr = (msg) => { err.textContent = msg || ""; err.classList.toggle("hidden", !msg); };
+  const syncInputs = () => root.querySelectorAll(".ll-plan-date[data-ch]").forEach((el) => { el.value = draft[el.dataset.ch] || ""; });
+  root.querySelectorAll(".ll-plan-date[data-ch]").forEach((el) => {
+    el.onchange = () => { if (el.value) draft[el.dataset.ch] = el.value; else delete draft[el.dataset.ch]; };
+  });
+  const setPer = (n) => { perDay = Math.min(PLAN_PER_DAY.max, Math.max(PLAN_PER_DAY.min, n)); $("#plan-per").textContent = perDay; };
+  $("#plan-minus").onclick = () => setPer(perDay - 1);
+  $("#plan-plus").onclick = () => setPer(perDay + 1);
+  root.querySelectorAll("[data-wd]").forEach((b) => {
+    b.onclick = () => {
+      const n = Number(b.dataset.wd);
+      if (weekdays.has(n)) weekdays.delete(n); else weekdays.add(n);
+      b.classList.toggle("ll-chip-on", weekdays.has(n));
+      b.setAttribute("aria-pressed", weekdays.has(n));
+    };
+  });
+  $("#plan-fill").onclick = () => {
+    showErr("");
+    let days;
+    try {
+      days = fillPlan({ chapters: topic.chapters, doneIds: $("#plan-open").checked ? topic.chapters.filter((c) => chapterDone(state, c)).map((c) => c.id) : [], start: $("#plan-start").value, perDay, weekdays: [...weekdays] });
+    } catch (e) { showErr(e.message); return; }
+    if (Object.keys(draft).length && !confirm("장별 날짜에 이미 입력한 값을 지우고 새로 채웁니다. 계속할까요?")) return;
+    for (const k of Object.keys(draft)) delete draft[k];
+    Object.assign(draft, daysToDraft(days));
+    syncInputs();
+    if (!days.length) showErr("배정할 장이 없어요. 「끝나지 않은 장만」 을 끄면 모든 장을 채워요.");
+  };
+  $("#plan-save").onclick = () => {
+    const s = loadState(id);
+    s.plan = { at: Date.now(), days: draftToDays(topic.chapters, draft) };
+    saveState(id, s);
+    location.hash = `#/t/${enc(id)}`;
+  };
+  if (saved) $("#plan-clear").onclick = () => {
+    if (!confirm("이 주제의 일정을 모두 지웁니다. 진행 상태(읽음·테스트)는 그대로예요.")) return;
+    const s = loadState(id);
+    // 지운 일정도 at 와 함께 남긴다 — 다른 기기의 옛 일정이 동기화로 되살아나지 않게
+    s.plan = { at: Date.now(), days: [] };
+    saveState(id, s);
+    location.hash = `#/t/${enc(id)}`;
   };
 }
 
@@ -691,6 +775,11 @@ function runSession(root, id, cards, label, backHref) {
 }
 // 여러 주제를 한 회차로(복습 「전체」): 주제마다 엔진 회차를 따로 만들어 topics.json 순서로 이어 낸다 — 상태는 주제마다 저장.
 // 틀린 문제는 회차 끝이 아니라 그 주제 차례 끝에 다시 나온다
+// 회차가 들고 있는 상태(state)에 localStorage 에 저장된 최신 상태를 합쳐 넣는다 — 회차 도중 다른 기기 동기화가 localStorage 에 합친 결과를 쓰면,
+// 회차의 옛 state 를 그대로 saveState 할 때 그 변경이 덮이기 때문. createSession 이 state 객체를 계속 쓰므로 새 객체로 바꾸지 않고 Object.assign 으로 제자리에 반영한다
+function absorbStored(id, state) {
+  Object.assign(state, mergeStates(state, loadState(id)));
+}
 function multiSession(parts) {
   const subs = parts.filter((p) => p.cards.length).map((p) => { const state = loadState(p.id); return { id: p.id, state, sess: createSession(state, p.cards) }; });
   const sum = (k) => subs.reduce((n, x) => n + x.sess[k], 0);
@@ -746,6 +835,7 @@ function runSessionParts(root, parts, label, backHref) {
     }
     showCard(root, card, `${label} · ${sess.answered + 1}/${sess.steps} · 통과 ${sess.passed}`, sess.answered / sess.steps, (grade, conf, answer) => {
       const x = sess.grade(adjustGrade(grade, conf), conf, answer, grade === 2);
+      absorbStored(x.id, x.state);
       saveState(x.id, x.state);
       step();
     });
@@ -931,7 +1021,7 @@ async function viewSettings(root, topicId) {
       <div class="block-title">동기화 내역 <span class="ll-muted">이 기기 최근 ${SYNC_LOG_MAX}건</span></div>
       <div class="list list-strong inset list-dividers" id="sync-log">${logHtml()}</div>${note}`
     : `<div class="block-title block-title-medium">GitHub 동기화 설정</div>
-      <div class="block"><p class="ll-muted">비공개 저장소와 fine-grained 토큰(그 저장소 하나, Contents: Read and write)을 넣으면 진행 상태가 기기 사이에 이어지고 이 화면의 「결과 보내기」로 리뷰 세션에 결과를 넘깁니다.</p></div>
+      <div class="block"><p class="ll-muted">GitHub 비공개 저장소에 진행 상태를 저장해 기기끼리 맞춰요.</p></div>
       <div class="list list-strong inset"><ul>
         <li class="item-content item-input"><div class="item-inner"><div class="item-title item-label">저장소 (owner/이름)</div><div class="item-input-wrap"><input type="text" id="sync-repo" value="${esc(SYNC_DEFAULT_REPO)}" autocapitalize="off" autocorrect="off" spellcheck="false"></div></div></li>
         <li class="item-content item-input"><div class="item-inner"><div class="item-title item-label">토큰</div><div class="item-input-wrap"><input type="password" id="sync-token" placeholder="github_pat_…" autocomplete="off"></div></div></li>
@@ -976,6 +1066,7 @@ function parseRoute() {
   if (parts[2] === "done" && parts[3]) return { view: "done", topic, chapter: parts[3] };
   if (parts[2] === "review") return { view: "review", topic };
   if (parts[2] === "log") return { view: "log", topic };
+  if (parts[2] === "plan") return { view: "plan", topic };
   return { view: "toc", topic };
 }
 // soft = 같은 화면을 다시 그릴 때(동기화로 바뀜·당겨서 새로고침) — 스크롤 위치를 지키고 0.15초 흐리게 바꿔 깜빡임을 줄인다
@@ -1007,6 +1098,7 @@ async function route(soft) {
     else if (r.view === "item") await viewItem(root, r.topic, r.item);
     else if (r.view === "done") await viewDone(root, r.topic, r.chapter);
     else if (r.view === "review") await viewReview(root, r.topic);
+    else if (r.view === "plan") await viewPlan(root, r.topic);
     else if (r.view === "log") await viewSettings(root, r.topic);
     else if (r.view === "settings") await viewSettings(root);
     updateReviewBadge().catch(() => {});

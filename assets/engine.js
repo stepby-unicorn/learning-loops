@@ -26,15 +26,25 @@ function todayStart(t = Date.now()) {
 }
 
 // questions = 항목마다 「모르는 것」 질문 [{ t, text }] — 지운 질문은 del(지운 시각)만 남겨 다른 기기 사본과 합쳐도 되살아나지 않게 한다
+// plan(선택) = 사용자가 만든 학습 일정 { at: 저장 시각 ms, days: [{ date: "YYYY-MM-DD", chapters: [장 ID…] }] } — 빈 상태엔 없다.
+// 지운 일정은 days: [] + at 로 남겨 다른 기기의 옛 일정이 되살아나지 않게 한다
 function emptyState() {
   return { read: {}, unread: {}, cards: {}, log: [], questions: {} };
 }
 
-// 저장소가 없거나 깨졌으면 빈 상태. 옛 필드가 빠졌으면 채운다.
+// plan 이 올바른 꼴인가 — at 는 유한한 숫자, days 는 { date: "YYYY-MM-DD", chapters: 문자열 배열 } 목록(빈 목록 가능)
+function validPlan(p) {
+  return !!p && typeof p === "object" && Number.isFinite(p.at) && Array.isArray(p.days)
+    && p.days.every((d) => d && typeof d.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d.date) && Array.isArray(d.chapters) && d.chapters.every((c) => typeof c === "string"));
+}
+
+// 저장소가 없거나 깨졌으면 빈 상태. 옛 필드가 빠졌으면 채운다. plan 은 올바른 꼴이면 그대로 두고 아니면 뺀다.
 function normalizeState(raw) {
   const s = raw && typeof raw === "object" ? raw : {};
   const q = s.questions && typeof s.questions === "object" && !Array.isArray(s.questions) ? s.questions : {};
-  return { read: s.read || {}, unread: s.unread || {}, cards: s.cards || {}, log: Array.isArray(s.log) ? s.log : [], questions: q };
+  const out = { read: s.read || {}, unread: s.unread || {}, cards: s.cards || {}, log: Array.isArray(s.log) ? s.log : [], questions: q };
+  if (validPlan(s.plan)) out.plan = s.plan;
+  return out;
 }
 
 // 읽음 체크·취소 — 취소는 unread 에 시각을 남겨 다른 기기의 옛 읽음보다 나중이면 이긴다(mergeStates)
@@ -219,7 +229,7 @@ function createSession(state, cards, now = () => Date.now(), shuffle = shuffleIn
   };
 }
 
-// 두 기기의 진행 상태를 합친다 — 읽음은 항목마다 마지막으로 바꾼 쪽(읽음 시각 vs 취소 시각), 카드는 마지막으로 채점한(last 큰) 쪽, 기록은 (id, t) 로 중복 없이 시각순.
+// 두 기기의 진행 상태를 합친다 — 읽음은 항목마다 마지막으로 바꾼 쪽(읽음 시각 vs 취소 시각), 카드는 마지막으로 채점한(last 큰) 쪽, 기록은 (id, t) 로 중복 없이 시각순, 일정(plan)은 저장 시각 at 이 큰 쪽(한쪽만 있으면 그쪽).
 function mergeStates(a, b) {
   const x = normalizeState(a);
   const y = normalizeState(b);
@@ -244,7 +254,11 @@ function mergeStates(a, b) {
     }
     if (byT.size) questions[k] = [...byT.values()].sort((p, q) => p.t - q.t);
   }
-  return { read, unread, cards, log, questions };
+  const out = { read, unread, cards, log, questions };
+  // 일정은 통째로 at 이 더 큰 쪽 — 같으면 a. 지운 일정(days: [])도 at 로 겨뤄 옛 일정이 되살아나지 않는다
+  const plan = x.plan && y.plan ? (y.plan.at > x.plan.at ? y.plan : x.plan) : x.plan || y.plan;
+  if (plan) out.plan = plan;
+  return out;
 }
 
 // 맞혔지만 확신이 없으면 부분으로 본다(운으로 맞힌 답은 일찍 다시 본다)
@@ -267,7 +281,8 @@ function feedbackSummary(topic, state, now = Date.now()) {
   for (const l of wrong) count[l.id] = count[l.id] || { n: 0, confident: 0 }, count[l.id].n++, l.conf === 2 && count[l.id].confident++;
   for (const cid of Object.keys(count).slice(-20)) {
     const c = cardIndex[cid];
-    const last = [...recent].reverse().find((l) => l.id === cid && l.answer);
+    // 「내 답」 은 틀린 시도(grade 0)의 마지막 답 — 나중에 맞힌 답(정답)이 섞이지 않게
+    const last = [...recent].reverse().find((l) => l.id === cid && l.grade === 0 && l.answer);
     lines.push(`- ${cid} 틀림 ${count[cid].n}${count[cid].confident ? ` (확신 ${count[cid].confident})` : ""}${c ? ` ${c.q.slice(0, 60)}` : ""}${last ? ` / 내 답: ${last.answer.slice(0, 80)}` : ""}`);
   }
   // 모르는 것 — 항목 ID 로 장 노트 절을 찾아 답을 보완한다. 글의 줄바꿈은 들여쓴 줄로 둔다
@@ -299,5 +314,5 @@ function shuffleInPlace(a) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { SCHEDULE, DAY, STORE_PREFIX, STAGE_LABEL, todayStart, emptyState, normalizeState, nextReview, cardStatus, allItems, itemStage, chapterStage, reviewQueue, topicProgress, createSession, setRead, mergeStates, adjustGrade, feedbackSummary, addQuestion, deleteQuestion, itemQuestions, updatedTime, itemNotice, NOTICE_LABEL, noticeItems };
+  module.exports = { SCHEDULE, DAY, STORE_PREFIX, STAGE_LABEL, todayStart, emptyState, normalizeState, validPlan, nextReview, cardStatus, allItems, itemStage, chapterStage, reviewQueue, topicProgress, createSession, setRead, mergeStates, adjustGrade, feedbackSummary, addQuestion, deleteQuestion, itemQuestions, updatedTime, itemNotice, NOTICE_LABEL, noticeItems };
 }

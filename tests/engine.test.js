@@ -1,4 +1,4 @@
-// node tests/engine.test.js — 읽음 체크·항목 단계·복습 대상·회차 진행 규칙 확인
+// node tests/engine.test.js — 읽음 체크·항목 단계·복습 대상·회차 진행·기기 사이 상태 합치기(질문·일정 포함)·업데이트 표시 규칙 확인
 const assert = require("node:assert");
 const E = require("../assets/engine.js");
 const now = new Date(2026, 10, 16, 9, 0).getTime();
@@ -115,6 +115,13 @@ cases.push(["피드백 요약에 문항 ID 별 틀린 횟수·확신 오답이 �
   assert.match(text, /확신했는데 틀림 1/);
   assert.match(text, /- T02-Q01 틀림 1 \(확신 1\)/);
 }]);
+cases.push(["피드백 요약의 「내 답」은 틀린 시도의 마지막 답 — 나중에 맞힌 답이 아님", () => {
+  const s = E.emptyState(); s.read["T02#원리"] = now;
+  s.log.push({ id: "T02-Q01", t: now, grade: 0, conf: 1, answer: "틀린 답" }, { id: "T02-Q01", t: now + 1, grade: 2, conf: 2, answer: "맞힌 답" });
+  const text = E.feedbackSummary(topic, s, now + 2);
+  assert.match(text, /내 답: 틀린 답/);
+  assert.doesNotMatch(text, /맞힌 답/);
+}]);
 cases.push(["옛 저장값(questions 없음)은 questions {} 로 채우고, 깨진 questions 도 빈 값", () => {
   assert.deepStrictEqual(E.normalizeState({ read: { a: 1 } }).questions, {});
   assert.deepStrictEqual(E.normalizeState({ questions: [1, 2] }).questions, {});
@@ -192,6 +199,39 @@ cases.push(["피드백 요약에 모르는 것 절 — 항목 ID·제목·시각
   const text = E.feedbackSummary(topic, s, now);
   assert.match(text, /모르는 것 1건\n- T02#원리 원리\n  - 2026-11-16T09:00[+-]\d{2}:\d{2} 왜 이렇게 되나\n    둘째 줄/);
   assert.doesNotMatch(text, /T01#방법/);
+}]);
+const plan = (at, days) => ({ at, days });
+const d1 = [{ date: "2026-11-20", chapters: ["T01"] }];
+const d2 = [{ date: "2026-11-25", chapters: ["T02"] }];
+cases.push(["일정(plan): 빈 상태엔 없고, 올바른 꼴만 normalize 가 남기고 깨진 꼴은 뺌", () => {
+  assert.strictEqual("plan" in E.emptyState(), false);
+  assert.deepStrictEqual(E.normalizeState({ plan: plan(5, d1) }).plan, plan(5, d1));
+  assert.deepStrictEqual(E.normalizeState({ plan: plan(5, []) }).plan, plan(5, []));
+  for (const bad of [null, 5, { days: d1 }, { at: "5", days: d1 }, { at: 5, days: "x" }, { at: 5, days: [{ date: "11/20", chapters: [] }] }, { at: 5, days: [{ date: "2026-11-20", chapters: [1] }] }]) {
+    assert.strictEqual("plan" in E.normalizeState({ plan: bad }), false);
+  }
+}]);
+cases.push(["일정 합치기: 저장 시각 at 이 큰 쪽, 한쪽만 있으면 그쪽, 둘 다 없으면 plan 없음", () => {
+  const a = { ...E.emptyState(), plan: plan(100, d1) };
+  const b = { ...E.emptyState(), plan: plan(200, d2) };
+  assert.deepStrictEqual(E.mergeStates(a, b).plan, plan(200, d2));
+  assert.deepStrictEqual(E.mergeStates(b, a).plan, plan(200, d2));
+  assert.deepStrictEqual(E.mergeStates(a, E.emptyState()).plan, plan(100, d1));
+  assert.deepStrictEqual(E.mergeStates(E.emptyState(), a).plan, plan(100, d1));
+  assert.strictEqual("plan" in E.mergeStates(E.emptyState(), E.emptyState()), false);
+  // 같은 at 이면 앞쪽(a)
+  assert.deepStrictEqual(E.mergeStates({ ...E.emptyState(), plan: plan(7, d1) }, { ...E.emptyState(), plan: plan(7, d2) }).plan, plan(7, d1));
+}]);
+cases.push(["일정 지우기(days: [] + at)가 옛 일정을 이김, 지운 뒤 새로 만든 일정은 다시 이김, 합쳐도 읽음 등 다른 칸은 그대로", () => {
+  const old = { ...E.emptyState(), plan: plan(100, d1) };
+  old.read["T01#원리"] = 50;
+  const erased = { ...E.emptyState(), plan: plan(300, []) };
+  const m = E.mergeStates(old, erased);
+  assert.deepStrictEqual(m.plan, plan(300, []));
+  assert.strictEqual(m.read["T01#원리"], 50);
+  assert.deepStrictEqual(E.mergeStates(m, { ...E.emptyState(), plan: plan(400, d2) }).plan, plan(400, d2));
+  // 합친 결과를 JSON 으로 오가도 같다(동기화는 JSON 으로 저장소에 올림)
+  assert.deepStrictEqual(E.normalizeState(JSON.parse(JSON.stringify(m))), m);
 }]);
 let fail = 0;
 for (const [name, fn] of cases) { try { fn(); console.log("ok  ", name); } catch (e) { fail++; console.log("FAIL", name, e.message); } }

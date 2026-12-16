@@ -1,6 +1,6 @@
 // 변환기 규칙 시험: node tests/build.test.mjs
 import assert from "node:assert/strict";
-import { parseToc, parseQuestions, buildChapter, findDenied, findSecrets, dropVaultCodes, applyReplace, parseSchedule, exampleIpEnabled, parseArgs, htmlHash, stampUpdated, applyPublicMarks } from "../tools/build_topic_from_obsidian_notes.mjs";
+import { parseToc, parseQuestions, buildChapter, findDenied, findSecrets, dropVaultCodes, applyReplace, exampleIpEnabled, parseArgs, htmlHash, stampUpdated, applyPublicMarks } from "../tools/build_topic_from_obsidian_notes.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -111,27 +111,6 @@ t("--allow-example-ip 0·false·값 없음은 끔, 1·true 와 앞머리 true �
   assert.equal(exampleIpEnabled({}, a), false);
   assert.equal(exampleIpEnabled({}, parseArgs(["--allow-example-ip", "1", "--dry-run"])), true);
 });
-t("학습 일정 절 → [{date, chapters}] — 요일로 연도, 목차에 없는 장·장 없는 줄은 뺌", () => {
-  const body = "# 주제\n## 학습 일정\n설명 문단 11/19 은 줄이 아님\n- [ ] 11/19(목) — AUT01 · AUT02\n- [x] 11/20(금) — [[AUT03 암호|AUT03]] · AUT04 + [[2611 대조 표]]\n- [ ] 11/23(월) — AUT99\n- 2027-01-04 — AUT05\n## 목차\n- 12/01 — AUT06\n";
-  const ids = new Set(["AUT01", "AUT02", "AUT03", "AUT04", "AUT05", "AUT06"]);
-  // 기준 시각이 다음 해여도 첫 줄은 기준 시각에 가장 가까운 해(2026) — 요일도 그 해와 맞는다
-  assert.deepEqual(parseSchedule(body, "AUT", ids, new Date(2027, 1, 1)), [
-    { date: "2026-11-19", chapters: ["AUT01", "AUT02"] },
-    { date: "2026-11-20", chapters: ["AUT03", "AUT04"] },
-    { date: "2027-01-04", chapters: ["AUT05"] },
-  ]);
-});
-t("학습 일정 — 요일이 없으면 기준 해, 달이 줄면 다음 해 · 절이 없으면 빈 목록 · 요일이 틀리거나 없는 날이면 오류", () => {
-  const body = "## 학습 일정\n- 12/30 — NET01\n- 01/02 — NET02\n";
-  assert.deepEqual(parseSchedule(body, "NET", null, new Date(2026, 10, 18)).map((e) => e.date), ["2026-12-30", "2027-01-02"]);
-  assert.deepEqual(parseSchedule("# x\n## 목차\n- [[NET01 a]]\n", "NET"), []);
-  assert.throws(() => parseSchedule("## 학습 일정\n- 11/19(일) — NET01\n", "NET", null, new Date(2026, 10, 18)), /요일이 맞는 해/);
-  assert.throws(() => parseSchedule("## 학습 일정\n- 02/30 — NET01\n", "NET", null, new Date(2026, 10, 18)), /없는 날/);
-  // 요일 오타는 요일이 맞는 다른 해(2025-11-19 수)로 옮기지 않고 오류 — 메시지에 그 줄을 담는다
-  assert.throws(() => parseSchedule("## 학습 일정\n- 11/19(수) — AUT01\n", "AUT", null, new Date(2026, 10, 18)), /요일이 맞는 해.*11\/19\(수\) — AUT01/);
-  // 둘째 줄부터는 앞 줄에서 센 해로 판정
-  assert.throws(() => parseSchedule("## 학습 일정\n- 11/19(목) — AUT01\n- 11/20(목) — AUT02\n", "AUT", null, new Date(2026, 10, 18)), /11\/20\(목\)/);
-});
 t("version.json 의 v 가 지금 assets 내용 해시와 같음(코드를 고치면 node tools/stamp_asset_version.mjs)", () => {
   const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
   assert.equal(JSON.parse(fs.readFileSync(path.join(repo, "version.json"), "utf8")).v, assetVersion());
@@ -193,6 +172,22 @@ t("updated — 변환기를 같은 출력 폴더로 다시 돌리면 첫 빌드 
     r = read();
     assert.deepEqual(r.body.map((u, i) => [i, u]).filter(([, u]) => u), [[1, "2026-11-19T09:31"]]);
     assert.deepEqual(r.index, r.body);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+t("입구 노트에 「## 학습 일정」이 있어도 index.json 에 schedule 이 들어가지 않음(일정은 사이트에서 만든다)", () => {
+  const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ll-build-"));
+  try {
+    const notes = path.join(tmp, "notes");
+    fs.cpSync(path.join(repo, "examples/learning-science"), notes, { recursive: true });
+    const entry = path.join(notes, "학습 과학 기초.md");
+    fs.writeFileSync(entry, fs.readFileSync(entry, "utf8") + "\n## 학습 일정\n- [ ] 2026-11-19 — LSC01 · LSC02\n");
+    const out = path.join(tmp, "out");
+    const report = JSON.parse(execFileSync(process.execPath, [path.join(repo, "tools/build_topic_from_obsidian_notes.mjs"), entry, "--out", out], { encoding: "utf8" }));
+    assert.ok(!("schedule" in report));
+    const idx = JSON.parse(fs.readFileSync(path.join(out, "learning-science", "index.json"), "utf8"));
+    assert.ok(!("schedule" in idx));
+    assert.ok(idx.chapters.length > 0);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 t("공개 제외 표시: 블록·줄·줄 안 제외와 대체 문장(한 줄·여러 줄·인용 접두)", () => {

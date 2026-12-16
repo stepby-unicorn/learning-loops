@@ -24,8 +24,7 @@
 //     옛 꼴 `> [!question]- 1. 질문` 은 순서대로 <장>-Q01 로 읽는다
 //   - 선택지 문항 = callout 안 `선택지: 보기 | **정답 보기** | 보기` 줄 — 굵게 한 보기 하나가 정답이고 사이트가 자동 채점한다.
 //     굵은 보기가 하나가 아니면 exit 1
-//   - 입구 `## 학습 일정` 의 날짜 목록 줄(`- [ ] 11/19(목) — AUT01 · AUT02`, `- 2026-11-19 — AUT01` 도 됨) → index.json `schedule: [{ date, chapters }]`.
-//     절이 없거나 날짜 줄이 없으면 schedule 을 넣지 않는다. 연도 없는 날짜는 앞 줄 해 ±1 안에서 요일이 맞는 해(요일이 없으면 앞 줄 해, 달이 줄면 다음 해)
+//   - 입구 `## 학습 일정` 은 읽지 않는다 — 학습 일정은 사이트에서 사용자가 만들고 진행 상태(plan)에 저장한다
 //   - 항목 업데이트 표시: 이전 빌드의 topics/<slug>/<장>.json 과 같은 항목 id 의 html 을 공백 정규화 해시로 비교해
 //     바뀌었으면(그 장에 새로 생긴 항목 포함) 항목에 updated: "YYYY-MM-DDTHH:MM"(빌드 시각 로컬, --date 로 바꿈 — 같은 날 질문 뒤 보완도 가리려고 분까지), 같으면 이전 updated 를 그대로 둔다.
 //     이전 장 파일이 없으면(첫 빌드·새 장) updated 를 넣지 않는다. index.json 항목에도 같은 값을 싣는다(목차·오늘 화면이 본문 없이 판정)
@@ -96,43 +95,6 @@ export function parseToc(body, key) {
     if (h) { part = h[1]; continue; }
     const m = line.match(re) || line.match(plainRe);
     if (m && !out.some((c) => c.id === m[1])) out.push({ id: m[1], file: (m[1] + (m[2] || "")).trim(), part });
-  }
-  return out;
-}
-
-// 입구 `## 학습 일정` → [{ date: "YYYY-MM-DD", chapters: [장 ID…] }]. 줄 = 목록 줄 하나에 날짜 하나 + 장 ID 여럿(목차에 있는 장만).
-// 체크 상자(완료 표시)는 읽지 않는다 — 사이트는 자기 진행 상태로 밀림을 센다. ref = 연도 없는 날짜의 기준 시각
-const WEEKDAY = "일월화수목금토";
-export function parseSchedule(body, key, chapterIds = null, ref = new Date()) {
-  const sec = splitSections(body).find((s) => s.title === "학습 일정");
-  if (!sec) return [];
-  const out = [];
-  const idRe = new RegExp(`(?<![A-Za-z])${key}\\d{2}(?!\\d)`, "g");
-  const p2 = (n) => String(n).padStart(2, "0");
-  let year = ref.getFullYear();
-  let prev = null;
-  for (const line of sec.lines) {
-    const m = line.match(/^\s*[-*]\s+(?:\[[ xX]\]\s+)?(?:(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})\/(\d{1,2}))(?:\s*\(([일월화수목금토])\))?(.*)$/);
-    if (!m) continue;
-    const month = Number(m[2] || m[4]);
-    const day = Number(m[3] || m[5]);
-    if (month < 1 || month > 12 || day < 1 || day > 31) throw new Error(`학습 일정 날짜가 잘못됐습니다: ${line.trim()}`);
-    let y = Number(m[1]);
-    if (!y) {
-      if (prev) y = month < prev.month || (month === prev.month && day < prev.day) ? year + 1 : year;
-      // 첫 줄에 요일이 있으면 기준 시각에 가장 가까운 해 — 해가 바뀐 뒤 다시 빌드해도 같은 해가 나온다
-      else if (m[6]) y = [year - 1, year, year + 1].reduce((a, c) => (Math.abs(new Date(c, month - 1, day) - ref) < Math.abs(new Date(a, month - 1, day) - ref) ? c : a));
-      else y = year;
-      // 요일이 계산한 해와 안 맞으면 다른 해로 옮기지 않고 멈춘다(요일 오타가 1년 밀림으로 보이지 않게)
-      if (m[6] && new Date(y, month - 1, day).getDay() !== WEEKDAY.indexOf(m[6])) {
-        throw new Error(`학습 일정 요일이 맞는 해가 없습니다(${y}-${p2(month)}-${p2(day)} 은 ${WEEKDAY[new Date(y, month - 1, day).getDay()]}요일): ${line.trim()}`);
-      }
-    }
-    if (new Date(y, month - 1, day).getDate() !== day) throw new Error(`학습 일정 날짜가 없는 날입니다: ${line.trim()}`);
-    const chapters = [...new Set(m[7].match(idRe) || [])].filter((id) => !chapterIds || chapterIds.has(id));
-    year = y;
-    prev = { month, day };
-    if (chapters.length) out.push({ date: `${y}-${p2(month)}-${p2(day)}`, chapters });
   }
   return out;
 }
@@ -361,8 +323,6 @@ function main() {
   const title = args.title || (body.match(/^# (.+)$/m)?.[1] || slug).trim();
   const summary = args.summary || fm.pages_summary || fm.learning_summary || "";
   const index = { id: slug, key, title, summary, chapters: [] };
-  const schedule = parseSchedule(body, key, chapterIds);
-  if (schedule.length) index.schedule = schedule;
   const bodies = [];
   const missing = [];
   const outDir = path.join(args.out || "topics", slug);
@@ -391,7 +351,6 @@ function main() {
     items: index.chapters.reduce((n, c) => n + c.items.length, 0),
     cards: index.chapters.reduce((n, c) => n + c.cards.length, 0),
     noCards: index.chapters.filter((c) => !c.cards.length).map((c) => c.id),
-    schedule: schedule.length,
     updated: bodies.reduce((n, b) => n + b.items.filter((it) => it.updated === buildDate).length, 0),
     excluded: exclude, excludedCards: excludeCards, renamed: rename, replaced: replace, denied: hits.length,
   };

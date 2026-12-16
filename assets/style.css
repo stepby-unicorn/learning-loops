@@ -331,3 +331,29 @@ details[open] > .ll-part-head::before { transform: rotate(90deg); }
 .ll-ask-text { margin: 0; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
 .ll-ask-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--ll-ink-2); }
 .ll-ask-del { flex: none; width: auto; min-height: 44px; min-width: 44px; padding: 0 8px; border: 0; background: none; font: inherit; color: var(--ll-late); cursor: pointer; }
+
+/* 어두운 모드 파란 채움 버튼 글자: Framework7 md 는 채움 버튼 글자를 --f7-md-on-primary(어두운 모드에선 어두운 남색 #003258)로 두는데,
+   이 사이트의 채움 버튼 바탕은 강조색(--f7-theme-color #1a73e8)이라 남색 글자의 대비가 2.92 로 낮다 → 흰색(#fff). 흰 글자 대비 3.78 은 명세 값 */
+.dark, .dark [class*="color-"] { --f7-button-fill-text-color: #fff; }
+
+/* 목차: 「일정 만들기·고치기」 버튼 — 읽기 목록 위, 터치 44px 이상 */
+.ll-plan-btn { margin-top: 12px; min-height: 44px; height: auto; }
+
+/* 일정 편집 #/t/<주제>/plan: 자동 채우기 카드(시작일·하루 장 수·요일 칩·끝나지 않은 장만) · 장별 날짜 목록 */
+.ll-plan-card { display: grid; gap: 8px; }
+.ll-plan-field { margin-top: 4px; font-size: 15px; font-weight: 600; }
+.ll-plan-date { width: 100%; box-sizing: border-box; min-height: 44px; font: inherit; font-size: 16px; padding: 0 10px; border-radius: 10px; border: 1px solid rgba(127, 127, 127, 0.4); background: transparent; color: inherit; }
+.dark .ll-plan-date { color-scheme: dark; }
+.ll-plan-step { display: flex; align-items: center; gap: 12px; }
+.ll-plan-step .button { flex: none; width: 44px; min-width: 44px; height: 44px; font-size: 22px; padding: 0; }
+.ll-plan-per { min-width: 32px; text-align: center; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ll-plan-days { display: flex; flex-wrap: wrap; gap: 4px; }
+.ll-day-chip { justify-content: center; min-width: 44px; padding: 0; border: 0; font: inherit; font-size: 15px; color: inherit; cursor: pointer; }
+.ll-day-chip.ll-chip-on { color: #fff; }
+.ll-plan-check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 16px; }
+.ll-plan-check input { flex: none; width: 24px; height: 24px; margin: 0; accent-color: var(--f7-theme-color); }
+.ll-plan-err { margin: 0; font-size: 14px; }
+.ll-plan-list { list-style: none; margin: 0; padding: 0 16px; display: grid; gap: 12px; }
+.ll-plan-row { display: grid; gap: 4px; min-width: 0; }
+.ll-plan-label { font-size: 15px; font-weight: 600; word-break: keep-all; overflow-wrap: anywhere; }
+.ll-plan-clear { color: var(--ll-late); border-color: var(--ll-late); }
